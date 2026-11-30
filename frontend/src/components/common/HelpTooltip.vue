@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useId, useTemplateRef, nextTick } from 'vue'
+import { getTooltipPosition } from '@/utils/floatingPanel'
 
 const props = withDefaults(defineProps<{
   content?: string
@@ -17,8 +18,9 @@ const tooltipId = useId()
 const triggerRef = useTemplateRef<HTMLElement>('trigger')
 const tooltipRef = useTemplateRef<HTMLElement>('tooltip')
 const tooltipStyle = ref({ top: '0px', left: '0px' })
+// 上方放不下时翻到图标下方；箭头始终对准图标中心
+const placeBelow = ref(false)
 const arrowLeft = ref('50%')
-const belowTrigger = ref(false)
 
 function openTooltip() {
   show.value = true
@@ -95,24 +97,19 @@ function onViewportChange() {
 
 function updatePosition() {
   const el = triggerRef.value
-  if (!el) return
+  const tip = tooltipRef.value
+  if (!el || !tip) return
   const rect = el.getBoundingClientRect()
-  if (props.trigger === 'both' && tooltipRef.value) {
-    const margin = 8
-    const { width, height } = tooltipRef.value.getBoundingClientRect()
-    const center = rect.left + rect.width / 2
-    const left = Math.max(margin, Math.min(center - width / 2, window.innerWidth - width - margin))
-    belowTrigger.value = rect.top < height + 2 * margin && window.innerHeight - rect.bottom > rect.top
-    const preferredTop = belowTrigger.value ? rect.bottom + margin : rect.top - height - margin
-    const top = Math.max(margin, Math.min(preferredTop, window.innerHeight - height - margin))
-    arrowLeft.value = `${Math.max(margin, Math.min(center - left, width - margin))}px`
-    tooltipStyle.value = { top: `${top}px`, left: `${left}px` }
-    return
-  }
-  tooltipStyle.value = {
-    top: `${rect.top + window.scrollY}px`,
-    left: `${rect.left + rect.width / 2 + window.scrollX}px`,
-  }
+  const { width, height } = tip.getBoundingClientRect()
+  const { left, top } = getTooltipPosition(
+    rect,
+    { width, height },
+    document.documentElement.clientWidth || window.innerWidth,
+    window.innerHeight
+  )
+  placeBelow.value = top >= rect.bottom
+  arrowLeft.value = `${rect.left + rect.width / 2 - left}px`
+  tooltipStyle.value = { top: `${top}px`, left: `${left}px` }
 }
 
 onMounted(() => {
@@ -168,7 +165,7 @@ onBeforeUnmount(() => {
 
     <!-- Teleport to body to escape modal overflow clipping -->
     <Teleport to="body">
-      <!-- before: 伪元素向下延伸一段透明区域，盖住提示框与触发图标之间的空隙，让指针能连续移入提示框。 -->
+      <!-- before: 伪元素朝触发图标延伸一段透明区域，盖住提示框与图标之间的空隙，让指针能连续移入提示框。 -->
       <div
         ref="tooltip"
         :id="tooltipId"
@@ -176,12 +173,10 @@ onBeforeUnmount(() => {
         role="tooltip"
         :class="[
           'fixed z-[99999] rounded-lg bg-gray-900 p-3 text-xs leading-relaxed text-white shadow-xl ring-1 ring-white/10 selection:bg-primary-200 selection:text-gray-900 before:absolute before:inset-x-0 before:h-3 dark:bg-gray-800 dark:selection:bg-primary-200 dark:selection:text-gray-900',
-          props.trigger === 'both'
-            ? ['max-w-[calc(100vw-1rem)]', belowTrigger ? 'before:bottom-full' : 'before:top-full']
-            : '-translate-x-1/2 -translate-y-full before:top-full',
+          placeBelow ? 'before:bottom-full' : 'before:top-full',
           props.widthClass,
         ]"
-        :style="props.trigger === 'both' ? tooltipStyle : { top: `calc(${tooltipStyle.top} - 8px)`, left: tooltipStyle.left }"
+        :style="tooltipStyle"
         @mouseleave="onTooltipLeave"
       >
         <button
@@ -197,8 +192,7 @@ onBeforeUnmount(() => {
         </button>
         <slot>{{ content }}</slot>
         <div
-          class="absolute h-2 w-2 -translate-x-1/2 rotate-45 bg-gray-900 dark:bg-gray-800"
-          :class="belowTrigger ? '-top-1' : '-bottom-1'"
+          :class="['absolute h-2 w-2 -translate-x-1/2 rotate-45 bg-gray-900 dark:bg-gray-800', placeBelow ? '-top-1' : '-bottom-1']"
           :style="{ left: arrowLeft }"
         ></div>
       </div>
