@@ -726,7 +726,7 @@ describe('GroupsView duplicate action and group form', () => {
       await flushPromises()
       expect(updateGroup).toHaveBeenCalledWith(42, expect.objectContaining({
         codex_models_manifest_config: {
-          enabled: true, account_ids: [5], fallback_to_scheduler: true
+          enabled: true, account_ids: [5], fallback_to_scheduler: true, keep_hidden_auto_modes: false
         }
       }))
 
