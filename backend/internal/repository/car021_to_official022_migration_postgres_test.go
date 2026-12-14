@@ -24,6 +24,10 @@ const (
 	car022UltrafastMigration  = "251_group_force_openai_ultrafast.sql"
 	car022RollupMigration     = "251_group_usage_rollup_nonblocking_build.sql"
 	ultrafastPricingMigration = "252_channel_pricing_ultrafast_multiplier.sql"
+	// Official SQL first published in v0.2.28. Every reconstruction of a
+	// pre-v0.2.28 release below must exclude it, exactly like the carpool
+	// custom files, so the pinned historical manifests stay reproducible.
+	officialOllamaCloudMonitorMigration = "243_ollama_cloud_channel_monitor_provider.sql"
 )
 
 // Pin both exact bytes (including whitespace) and the runner's TrimSpace SHA256.
@@ -56,6 +60,7 @@ func assertCar022PublishedMigrationBytes(t *testing.T) {
 	t.Helper()
 	pending := map[string]bool{
 		car022UltrafastMigration: true, car022RollupMigration: true, ultrafastPricingMigration: true,
+		officialOllamaCloudMonitorMigration: true,
 	}
 	car, _ := migrationFixtureFS(t, pending)
 	for name := range carCustomMigrations() {
@@ -137,7 +142,8 @@ func TestCar021ToOfficial022PostgresPreservesData(t *testing.T) {
 			pending := map[string]bool{
 				car022BonusMigration: !tc.bonus, car022TradesMigration: !tc.trades, car022PriceMigration: !tc.price,
 				car022UltrafastMigration: !tc.ultrafast, car022RollupMigration: !tc.rollup,
-				ultrafastPricingMigration: true,
+				ultrafastPricingMigration:           true,
+				officialOllamaCloudMonitorMigration: true,
 			}
 			baseline, files := migrationFixtureFS(t, pending)
 			require.Len(t, baseline, tc.baselineCount)
@@ -239,26 +245,30 @@ func TestCar021ToOfficial022PostgresPreservesData(t *testing.T) {
 
 func TestOfficial024SyncPublishedMigrationBytes(t *testing.T) {
 	// Pinned from the release Git objects, not the merged filesystem.
-	car, files := migrationFixtureFS(t, map[string]bool{ultrafastPricingMigration: true})
+	car, files := migrationFixtureFS(t, map[string]bool{ultrafastPricingMigration: true, officialOllamaCloudMonitorMigration: true})
 	assertMigrationFixtureManifest(t, car, "v0.2.22-car.1 (a0d0c93ec)", 313,
 		"da69ca4c7ed0712beacda60fbb751f78e28b4866bd89308e2cda533c61a15807",
 		"307505b052fe4ffe36cafc3172c6ac530f7cb543fd661361d4cc3e962ac51cab")
-	require.Len(t, files, 314, "only the approved ultrafast pricing SQL is new to car.1")
-	official, _ := migrationFixtureFS(t, carCustomMigrations())
+	require.Len(t, files, 315, "only the approved ultrafast pricing SQL plus the official 0.2.28 monitor provider SQL are new to car.1")
+	officialPending := carCustomMigrations()
+	officialPending[officialOllamaCloudMonitorMigration] = true
+	official, _ := migrationFixtureFS(t, officialPending)
 	assertMigrationFixtureManifest(t, official, "official v0.2.24 (7515db6dc)", 305,
 		"14ecb1a7589a712a246d738e5d91bc90d6ac1569c1fbd5006e9a1c33b3a124a6",
 		"1d018b21afba76dad43b048c39c3ee83d3f7bf3d16178d38e5d720260b7a2879")
 }
 
 func TestOfficial024SyncPostgresPreservesData(t *testing.T) {
+	officialPending := carCustomMigrations()
+	officialPending[officialOllamaCloudMonitorMigration] = true
 	for _, tc := range []struct {
 		name          string
 		pending       map[string]bool
 		baselineCount int
 		isCar         bool
 	}{
-		{"v0.2.22-car.1", map[string]bool{ultrafastPricingMigration: true}, 313, true},
-		{"official-v0.2.24", carCustomMigrations(), 305, false},
+		{"v0.2.22-car.1", map[string]bool{ultrafastPricingMigration: true, officialOllamaCloudMonitorMigration: true}, 313, true},
+		{"official-v0.2.24", officialPending, 305, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := officialToCarTestDB(t)
@@ -348,11 +358,13 @@ func official025MigrationFixtures(t *testing.T) (official, car fstest.MapFS) {
 	t.Helper()
 	// Directly pinned from the tagged Git trees. Official v0.2.24 → v0.2.25
 	// changed no SQL; the merged SQL set must still match car.2 exactly.
-	official, _ = migrationFixtureFS(t, carCustomMigrations())
+	officialPending := carCustomMigrations()
+	officialPending[officialOllamaCloudMonitorMigration] = true
+	official, _ = migrationFixtureFS(t, officialPending)
 	assertMigrationFixtureManifest(t, official, "official v0.2.25 (348997267)", 305,
 		"14ecb1a7589a712a246d738e5d91bc90d6ac1569c1fbd5006e9a1c33b3a124a6",
 		"1d018b21afba76dad43b048c39c3ee83d3f7bf3d16178d38e5d720260b7a2879")
-	car, _ = migrationFixtureFS(t, nil)
+	car, _ = migrationFixtureFS(t, map[string]bool{officialOllamaCloudMonitorMigration: true})
 	assertMigrationFixtureManifest(t, car, "v0.2.24-car.2 (74e64d4b4)", 314,
 		"926ebd922a940469eb24f6ee3103ad902dc31c19559b933c4c6285183d51b8cc",
 		"fe3f6a0664a33fc1c2b3676f3a060a95d83871a976adf2b0f18434eaed931605")
@@ -361,6 +373,9 @@ func official025MigrationFixtures(t *testing.T) (official, car fstest.MapFS) {
 
 func TestOfficial025SyncPostgres(t *testing.T) {
 	official, car := official025MigrationFixtures(t)
+	// The full merged set also carries the official 0.2.28 monitor provider SQL,
+	// which is pending relative to every v0.2.25-era baseline below.
+	full, _ := migrationFixtureFS(t, nil)
 	for _, tc := range []struct {
 		name     string
 		baseline fstest.MapFS
@@ -393,7 +408,7 @@ func TestOfficial025SyncPostgres(t *testing.T) {
 
 			require.NoError(t, ApplyMigrations(ctx, db), "upgrade or install using embedded migrations")
 			current := car022MigrationLedger(t, ctx, db)
-			assertOfficial025MigrationLedger(t, current, car)
+			assertOfficial025MigrationLedger(t, current, full)
 			for name, entry := range historical {
 				require.Equal(t, entry, current[name], "preserve released checksum and applied_at: %s", name)
 			}
@@ -402,7 +417,7 @@ func TestOfficial025SyncPostgres(t *testing.T) {
 				require.Equal(t, sourceRows, car022MigrationSnapshot(t, ctx, db, sourceColumns), "preserve all pre-upgrade rows and columns")
 			}
 			if tc.isCar {
-				require.Equal(t, sourceColumns, columns, "car.2 has no pending SQL")
+				require.Equal(t, sourceColumns, columns, "the post-car.2 official SQL must not change carpool columns")
 				require.Equal(t, sourceViews, car022TradeViewSnapshot(t, ctx, db), "preserve account cycles and trade entitlements")
 				assertCar022TradeEntitlements(t, ctx, db)
 			} else {
