@@ -91,6 +91,36 @@ func TestCarpoolVoteUnknownRetryKeepsCardAndRequest(t *testing.T) {
 	require.Zero(t, r.successes)
 }
 
+func TestCarpoolVotePostResetRefreshRequiresCurrentSource(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		source    *CarpoolResetSource
+		err       error
+		refreshes int
+		completed int
+	}{
+		{name: "last carpool disabled", completed: 1},
+		{name: "identity changed", source: &CarpoolResetSource{AccountID: 9, IdentityHash: "other"}, completed: 1},
+		{name: "second carpool active", source: &CarpoolResetSource{AccountID: 9, GroupID: 20, IdentityHash: "shared"}, refreshes: 1, completed: 1},
+		{name: "retry source lookup", err: errors.New("lookup failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &voteRepoStub{p: CarpoolResetVote{ID: 1, EventID: 7, Status: "applying", Dispatched: true,
+				Eligibility: CarpoolVoteEligibility{Source: &CarpoolResetSource{AccountID: 9, GroupID: 10, IdentityHash: "shared"}}}}
+			monitor := &resetMonitorRepoStub{source: tc.source, err: tc.err}
+			refreshes := 0
+			s := &CarpoolResetVoteService{repo: r, monitor: monitor, postReset: func(context.Context, int64) bool {
+				refreshes++
+				return true
+			}}
+			s.process(context.Background(), 1)
+			require.Equal(t, 1, monitor.applies)
+			require.Equal(t, tc.refreshes, refreshes)
+			require.Equal(t, tc.completed, r.completions)
+		})
+	}
+}
+
 func TestCarpoolVoteKnownSuccessNeverConsumesAgain(t *testing.T) {
 	r := &voteRepoStub{p: CarpoolResetVote{ID: 1, Status: "awaiting_confirmation", Dispatched: true, CreditID: "card", RequestID: "fixed", Eligibility: CarpoolVoteEligibility{Source: &CarpoolResetSource{AccountID: 9}}}, allow: true}
 	c := &voteCoordinatorStub{saved: &OpenAIQuotaResetResult{Code: "ok", WindowsReset: 1}}

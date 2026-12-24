@@ -26,7 +26,7 @@
       <!-- Subscriptions Grid -->
       <div v-else class="grid gap-6 lg:grid-cols-2">
         <div
-          v-for="subscription in subscriptions"
+          v-for="{ subscription, carpool, weeklyLimit, weeklyUsage } in subscriptionCards"
           :key="subscription.id"
           class="overflow-hidden rounded-2xl border bg-white dark:bg-dark-800"
           :class="platformBorderClass(subscription.group?.platform || '')"
@@ -100,8 +100,9 @@
               }}</span>
             </div>
 
+            <h4 v-if="carpool" class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ t('userSubscriptions.personalQuota') }}</h4>
+
             <!-- Daily Usage -->
-            <h4 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ t('userSubscriptions.personalQuota') }}</h4>
             <div v-if="subscription.group?.daily_limit_usd" class="space-y-2">
               <div class="flex items-center justify-between">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
@@ -116,18 +117,7 @@
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
                 <div
                   class="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
-                  :class="
-                    getProgressBarClass(
-                      subscription.daily_usage_usd,
-                      subscription.group.daily_limit_usd
-                    )
-                  "
-                  :style="{
-                    width: getProgressWidth(
-                      subscription.daily_usage_usd,
-                      subscription.group.daily_limit_usd
-                    )
-                  }"
+                  v-bind="progressBar(subscription.daily_usage_usd, subscription.group.daily_limit_usd, carpool)"
                 ></div>
               </div>
               <p
@@ -139,32 +129,19 @@
             </div>
 
             <!-- Weekly Usage -->
-            <div v-if="getEffectiveWeeklyLimit(subscription) != null" class="space-y-2">
+            <div v-if="weeklyLimit != null" class="space-y-2">
               <div class="flex items-center justify-between">
                 <span class="text-sm font-medium text-gray-700 dark:text-gray-300">
                   {{ t('userSubscriptions.weekly') }}
                 </span>
                 <span class="text-sm text-gray-500 dark:text-dark-400">
-                  ${{ (subscription.weekly_usage_usd || 0).toFixed(2) }} / ${{
-                    getEffectiveWeeklyLimit(subscription)?.toFixed(2)
-                  }}
+                  ${{ (weeklyUsage || 0).toFixed(2) }} / ${{ weeklyLimit.toFixed(2) }}
                 </span>
               </div>
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
                 <div
                   class="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
-                  :class="
-                    getProgressBarClass(
-                      subscription.weekly_usage_usd,
-                      getEffectiveWeeklyLimit(subscription)
-                    )
-                  "
-                  :style="{
-                    width: getProgressWidth(
-                      subscription.weekly_usage_usd,
-                      getEffectiveWeeklyLimit(subscription)
-                    )
-                  }"
+                  v-bind="progressBar(weeklyUsage, weeklyLimit, carpool)"
                 ></div>
               </div>
               <p
@@ -194,18 +171,7 @@
               <div class="relative h-2 overflow-hidden rounded-full bg-gray-200 dark:bg-dark-600">
                 <div
                   class="absolute inset-y-0 left-0 rounded-full transition-all duration-300"
-                  :class="
-                    getProgressBarClass(
-                      subscription.monthly_usage_usd,
-                      subscription.group.monthly_limit_usd
-                    )
-                  "
-                  :style="{
-                    width: getProgressWidth(
-                      subscription.monthly_usage_usd,
-                      subscription.group.monthly_limit_usd
-                    )
-                  }"
+                  v-bind="progressBar(subscription.monthly_usage_usd, subscription.group.monthly_limit_usd, carpool)"
                 ></div>
               </div>
               <p
@@ -224,7 +190,7 @@
             <div
               v-if="
                 !subscription.group?.daily_limit_usd &&
-                getEffectiveWeeklyLimit(subscription) == null &&
+                weeklyLimit == null &&
                 !subscription.group?.monthly_limit_usd
               "
               class="flex items-center justify-center rounded-xl bg-gradient-to-r from-emerald-50 to-teal-50 py-6 dark:from-emerald-900/20 dark:to-teal-900/20"
@@ -243,20 +209,21 @@
             </div>
           </div>
           <QuotaTradePanel
-            v-if="subscription.quota_trading_enabled"
+            v-if="carpool"
             :subscription-id="subscription.id"
             :active="subscription.status === 'active' && (!subscription.expires_at || Date.parse(subscription.expires_at) > Date.now())"
             :refresh-key="sharedRefreshKey"
             :account-estimate="accountEstimates[subscription.id] ?? null"
-            @quota-updated="updateTradeQuota(subscription, $event)"
+            @quota-updated="tradeQuotas[subscription.id] = $event"
             @changed="onTradeChanged"
           />
           <SharedAccountUsage
-            v-if="subscription.status === 'active' && subscription.group?.platform === 'openai' && (!subscription.expires_at || Date.parse(subscription.expires_at) > Date.now())"
+            v-if="carpool && subscription.status === 'active' && subscription.group?.platform === 'openai' && (!subscription.expires_at || Date.parse(subscription.expires_at) > Date.now())"
             :subscription-id="subscription.id"
             :expires-at="subscription.expires_at"
             :refresh-key="sharedRefreshKey"
-            @reset-completed="onResetCompleted"
+            @carpool-disabled="disableCarpool(subscription)"
+            @reset-completed="onResetCompleted(subscription.id, $event)"
             @estimate-updated="accountEstimates[subscription.id] = $event"
           />
         </div>
@@ -266,7 +233,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
@@ -309,7 +276,7 @@ const accountEstimates = ref<Record<number, number | null>>({})
 const loading = ref(true)
 const sharedRefreshKey = ref(0)
 const completedResetProposals = new Set<number>()
-const pendingResetProposals = new Set<number>()
+const pendingResetProposals = new Map<number, number>() // proposal ID → subscription ID
 const initialRetryDelay = 1000
 const maxRetryDelay = 30_000
 let retryDelay = initialRetryDelay
@@ -320,11 +287,37 @@ let subscriptionController: AbortController | null = null
 let loadGeneration = 0
 let disposed = false
 
-function updateTradeQuota(subscription: UserSubscription, quota: QuotaTradeQuota) {
-  subscription.quota_adjustment_usd = quota.adjustment_usd
-  subscription.quota_frozen_usd = quota.frozen_usd
-  subscription.effective_weekly_limit_usd = Math.max(0, quota.base_limit_usd + quota.adjustment_usd - quota.frozen_usd)
-  subscription.weekly_usage_usd = quota.used_usd
+// Keep market snapshots separate so a 403 can restore the original subscription usage.
+const tradeQuotas = ref<Record<number, QuotaTradeQuota>>({})
+const subscriptionCards = computed(() => subscriptions.value.map(subscription => {
+  const carpool = subscription.quota_trading_enabled === true
+  const quota = carpool ? tradeQuotas.value[subscription.id] : undefined
+  const weeklyLimit = quota
+    ? Math.max(0, quota.base_limit_usd + quota.adjustment_usd - quota.frozen_usd)
+    : carpool ? getEffectiveWeeklyLimit(subscription) : subscription.group?.weekly_limit_usd || null
+  return { subscription, carpool, weeklyLimit, weeklyUsage: quota?.used_usd ?? subscription.weekly_usage_usd }
+}))
+
+function disableCarpool(subscription: UserSubscription) {
+  subscription.quota_trading_enabled = false
+  delete tradeQuotas.value[subscription.id]
+  clearInactiveCarpools()
+}
+
+function clearInactiveCarpools() {
+  const enabled = new Set(subscriptions.value.filter(s => s.quota_trading_enabled === true).map(s => s.id))
+  for (const id of Object.keys(accountEstimates.value)) {
+    if (!enabled.has(Number(id))) delete accountEstimates.value[Number(id)]
+  }
+  for (const [proposal, id] of pendingResetProposals) {
+    if (!enabled.has(id)) pendingResetProposals.delete(proposal)
+  }
+  if (!pendingResetProposals.size) {
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+    retryDelay = initialRetryDelay
+    completionRefreshErrorShown = false
+  }
 }
 
 function onTradeChanged() {
@@ -333,9 +326,9 @@ function onTradeChanged() {
   void useSubscriptionStore().fetchActiveSubscriptions(true).catch(() => {})
 }
 
-function onResetCompleted(proposalId: number) {
+function onResetCompleted(subscriptionId: number, proposalId: number) {
   if (disposed || completedResetProposals.has(proposalId) || pendingResetProposals.has(proposalId)) return
-  pendingResetProposals.add(proposalId)
+  pendingResetProposals.set(proposalId, subscriptionId)
   accountEstimates.value = {}
   sharedRefreshKey.value++
   if (!completionRefreshInFlight && retryTimer === undefined) void refreshCompletedSubscriptions()
@@ -345,7 +338,7 @@ async function refreshCompletedSubscriptions() {
   if (disposed || completionRefreshInFlight || pendingResetProposals.size === 0) return
   completionRefreshInFlight = true
   // Completions arriving during this read need their own later snapshot.
-  const proposals = [...pendingResetProposals]
+  const proposals = [...pendingResetProposals.keys()]
   const refreshed = await loadSubscriptions(true)
   completionRefreshInFlight = false
   if (disposed) return
@@ -385,6 +378,8 @@ async function loadSubscriptions(background = false): Promise<boolean> {
     const result = await subscriptionsAPI.getMySubscriptions({ signal })
     if (request !== loadGeneration || signal.aborted || disposed) return false
     subscriptions.value = result
+    tradeQuotas.value = {}
+    clearInactiveCarpools()
     return true
   } catch {
     if (request === loadGeneration && !signal.aborted && !disposed && (!background || !completionRefreshErrorShown)) {
@@ -397,16 +392,13 @@ async function loadSubscriptions(background = false): Promise<boolean> {
   }
 }
 
-function getProgressWidth(used: number | undefined, limit: number | null | undefined): string {
-  return `${getQuotaUsagePercentage(used, limit)}%`
-}
-
-function getProgressBarClass(used: number | undefined, limit: number | null | undefined): string {
-  if (limit == null) return 'bg-gray-400'
-  const percentage = getQuotaUsagePercentage(used, limit)
-  if (percentage >= 90) return 'bg-red-500'
-  if (percentage >= 70) return 'bg-orange-500'
-  return 'bg-green-500'
+function progressBar(used: number, limit: number, carpool: boolean) {
+  // Ordinary cards only render truthy limits; a frozen carpool limit can be zero.
+  const percentage = carpool ? getQuotaUsagePercentage(used, limit) : ((used || 0) / limit) * 100
+  return {
+    class: percentage >= 90 ? 'bg-red-500' : percentage >= 70 ? 'bg-orange-500' : 'bg-green-500',
+    style: { width: `${Math.min(percentage, 100)}%` }
+  }
 }
 
 function formatExpirationDate(expiresAt: string): string {

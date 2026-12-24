@@ -35,6 +35,12 @@ func (r *resetMonitorRepoStub) Sources(context.Context) ([]CarpoolResetSource, e
 	}
 	return []CarpoolResetSource{*r.source}, r.err
 }
+func (r *resetMonitorRepoStub) SourceForAccount(_ context.Context, id int64) (*CarpoolResetSource, error) {
+	if r.source == nil || r.source.AccountID != id {
+		return nil, r.err
+	}
+	return r.source, r.err
+}
 func (r *resetMonitorRepoStub) Source(context.Context) (*CarpoolResetSource, error) {
 	return r.source, r.err
 }

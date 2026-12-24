@@ -39,13 +39,22 @@ func (r *carpoolResetVoteRepository) begin(ctx context.Context) (*sql.Tx, error)
 
 func voteOwnerGroup(ctx context.Context, q carpoolResetQuerier, user, subscription int64) (int64, error) {
 	var group int64
-	err := q.QueryRowContext(ctx, `SELECT s.group_id FROM user_subscriptions s JOIN users u ON u.id=s.user_id
+	var enabled bool
+	err := q.QueryRowContext(ctx, `SELECT s.group_id, (`+enabledCarpoolGroup+`)
+		FROM user_subscriptions s JOIN users u ON u.id=s.user_id JOIN groups g ON g.id=s.group_id
 		WHERE s.id=$1 AND s.user_id=$2 AND s.deleted_at IS NULL AND s.status='active' AND s.expires_at>clock_timestamp()
-		AND s.starts_at<=clock_timestamp() AND u.deleted_at IS NULL AND u.status='active'`, subscription, user).Scan(&group)
+		AND s.starts_at<=clock_timestamp() AND u.deleted_at IS NULL AND u.status='active'
+		AND g.deleted_at IS NULL AND g.status='active'`, subscription, user).Scan(&group, &enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, service.ErrSubscriptionNotFound
 	}
-	return group, err
+	if err != nil {
+		return 0, err
+	}
+	if !enabled {
+		return 0, service.ErrCarpoolDisabled
+	}
+	return group, nil
 }
 
 func voteEligibility(ctx context.Context, q carpoolResetQuerier, group int64) (*service.CarpoolVoteEligibility, error) {
@@ -53,7 +62,7 @@ func voteEligibility(ctx context.Context, q carpoolResetQuerier, group int64) (*
 	var account int64
 	var storedMinimum sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT a.id, a.extra->>$2::text FROM groups g JOIN account_groups ag ON ag.group_id=g.id JOIN accounts a ON a.id=ag.account_id
- WHERE g.id=$1 AND g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.subscription_type='subscription' AND a.deleted_at IS NULL
+ WHERE g.id=$1 AND `+enabledCarpoolGroup+` AND a.deleted_at IS NULL
  AND (SELECT count(*) FROM account_groups other JOIN accounts b ON b.id=other.account_id WHERE other.group_id=g.id AND b.deleted_at IS NULL)=1`,
 		group, service.ResetVoteMin7DPercentExtraKey).Scan(&account, &storedMinimum)
 	if errors.Is(err, sql.ErrNoRows) {

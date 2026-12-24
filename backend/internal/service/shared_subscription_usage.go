@@ -19,6 +19,8 @@ import (
 const sharedUsageCooldown = time.Minute
 const sharedUsageCacheLimit = 256
 
+var ErrCarpoolDisabled = infraerrors.Forbidden("CARPOOL_DISABLED", "Carpool is disabled for this group")
+
 func ProvideSharedSubscriptionUsageService(subscriptions UserSubscriptionRepository, accounts AccountRepository, stats UsageLogRepository, quota *OpenAIQuotaService) *SharedSubscriptionUsageService {
 	return NewSharedSubscriptionUsageService(subscriptions, accounts, stats, quota)
 }
@@ -155,9 +157,14 @@ func (s *SharedSubscriptionUsageService) resolve(ctx context.Context, userID, su
 		}
 		return 0, 0, "", infraerrors.New(500, "SHARED_USAGE_UNAVAILABLE", "Shared account usage is unavailable")
 	}
-	if sub == nil || sub.UserID != userID || sub.DeletedAt != nil || sub.Status != SubscriptionStatusActive ||
-		!sub.ExpiresAt.After(s.now()) || sub.Group == nil || sub.Group.Status != StatusActive {
+	if sub == nil || sub.ID != subscriptionID || sub.UserID != userID || sub.DeletedAt != nil ||
+		sub.Status != SubscriptionStatusActive || !sub.ExpiresAt.After(s.now()) ||
+		sub.GroupID <= 0 || sub.Group == nil || sub.Group.ID != sub.GroupID || !sub.Group.IsActive() {
 		return 0, 0, "", ErrSubscriptionNotFound
+	}
+	// Check the current group before resolving bindings or using an account-wide snapshot.
+	if !sub.UsesCarpoolQuotaTrades() {
+		return 0, 0, "", ErrCarpoolDisabled
 	}
 	accounts, page, err := s.accounts.ListWithFilters(ctx, pagination.PaginationParams{Page: 1, PageSize: 2}, "", "", "", "", sub.GroupID, "")
 	if err != nil {

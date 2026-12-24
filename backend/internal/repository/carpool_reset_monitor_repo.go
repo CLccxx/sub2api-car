@@ -31,25 +31,37 @@ func (r *carpoolResetMonitorRepository) Sources(ctx context.Context) ([]service.
 	return carpoolResetSources(ctx, r.db)
 }
 
+// Only opted-in groups may contribute voters, receive resets or cause an
+// upstream poll. An account can also serve ordinary subscriptions.
+const enabledCarpoolGroup = `g.deleted_at IS NULL AND g.status='active'
+ AND g.platform='openai' AND g.subscription_type='subscription' AND g.carpool_members BETWEEN 2 AND 5`
+
 // Every selected group has exactly one undeleted account binding. A second
 // inactive or otherwise unusable account still makes the group ambiguous.
 const carpoolAccountSubscriptionGroups = `SELECT g.id FROM groups g
  JOIN account_groups ag ON ag.group_id=g.id
- WHERE ag.account_id=$1 AND g.deleted_at IS NULL AND g.status='active'
- AND g.platform='openai' AND g.subscription_type='subscription'
+ WHERE ag.account_id=$1 AND ` + enabledCarpoolGroup + `
  AND NOT EXISTS(SELECT 1 FROM account_groups other JOIN accounts a ON a.id=other.account_id
    WHERE other.group_id=g.id AND other.account_id<>$1 AND a.deleted_at IS NULL)`
 
-func carpoolResetSources(ctx context.Context, q carpoolResetQuerier) ([]service.CarpoolResetSource, error) {
-	rows, err := q.QueryContext(ctx, `SELECT min(g.id),a.id,btrim(a.credentials->>'chatgpt_account_id'),
- (SELECT count(*) FROM carpool_reset_account_changes c WHERE c.account_id=a.id)
- FROM accounts a JOIN account_groups ag ON ag.account_id=a.id JOIN groups g ON g.id=ag.group_id
+func (r *carpoolResetMonitorRepository) HasCarpoolGroup(ctx context.Context, accountID int64) (bool, error) {
+	var enabled bool
+	err := r.db.QueryRowContext(ctx, `SELECT EXISTS(`+carpoolAccountSubscriptionGroups+`)`, accountID).Scan(&enabled)
+	return enabled, err
+}
+
+// Reset monitoring and cost sampling must select the same eligible accounts.
+const carpoolSourceAccounts = ` FROM accounts a JOIN account_groups ag ON ag.account_id=a.id JOIN groups g ON g.id=ag.group_id
  WHERE a.deleted_at IS NULL AND a.platform='openai' AND a.type='oauth' AND a.status='active'
  AND a.parent_account_id IS NULL AND (NOT a.auto_pause_on_expired OR a.expires_at IS NULL OR a.expires_at>clock_timestamp())
  AND btrim(COALESCE(a.credentials->>'chatgpt_account_id',''))<>''
- AND g.deleted_at IS NULL AND g.status='active' AND g.platform='openai' AND g.subscription_type='subscription'
+ AND ` + enabledCarpoolGroup + `
  AND NOT EXISTS(SELECT 1 FROM account_groups other JOIN accounts b ON b.id=other.account_id
-   WHERE other.group_id=g.id AND b.deleted_at IS NULL AND b.id<>a.id)
+   WHERE other.group_id=g.id AND b.deleted_at IS NULL AND b.id<>a.id)`
+
+func carpoolResetSources(ctx context.Context, q carpoolResetQuerier) ([]service.CarpoolResetSource, error) {
+	rows, err := q.QueryContext(ctx, `SELECT min(g.id),a.id,btrim(a.credentials->>'chatgpt_account_id'),
+ (SELECT count(*) FROM carpool_reset_account_changes c WHERE c.account_id=a.id)`+carpoolSourceAccounts+`
  GROUP BY a.id,a.credentials->>'chatgpt_account_id' ORDER BY a.id`)
 	if err != nil {
 		return nil, err

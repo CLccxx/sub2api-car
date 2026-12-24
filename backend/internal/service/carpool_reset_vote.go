@@ -124,7 +124,7 @@ func (s *CarpoolResetVoteService) Agree(ctx context.Context, user, subscription,
 }
 
 func safeResetVoteError(err error) error {
-	if err == nil || errors.Is(err, ErrSubscriptionNotFound) {
+	if err == nil || errors.Is(err, ErrSubscriptionNotFound) || errors.Is(err, ErrCarpoolDisabled) {
 		return err
 	}
 	return infraerrors.New(503, "RESET_VOTE_UNAVAILABLE", "Reset voting is temporarily unavailable; refresh and try again")
@@ -296,8 +296,17 @@ func (s *CarpoolResetVoteService) apply(ctx context.Context, p *CarpoolResetVote
 	if s.monitorService != nil {
 		s.monitorService.drainInvalidations(ctx)
 	}
-	if s.postReset != nil && !s.postReset(ctx, p.Eligibility.Source.AccountID) {
-		return
+	if s.postReset != nil {
+		// A dispatched vote still needs local settlement after the group opts out.
+		// Only refresh upstream if the same account still serves a carpool.
+		source := p.Eligibility.Source
+		current, lookupErr := s.monitor.SourceForAccount(ctx, source.AccountID)
+		if lookupErr != nil {
+			return
+		}
+		if current != nil && current.IdentityHash == source.IdentityHash && !s.postReset(ctx, source.AccountID) {
+			return
+		}
 	}
 	if s.shared != nil {
 		s.shared.Invalidate(p.Eligibility.Source.AccountID)

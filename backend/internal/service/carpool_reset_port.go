@@ -41,6 +41,7 @@ type carpoolResetBaselineSeeder interface {
 type CarpoolResetMonitorRepository interface {
 	CarpoolResetReceiptRecorder
 	carpoolResetBaselineSeeder
+	HasCarpoolGroup(context.Context, int64) (bool, error)
 	Sources(context.Context) ([]CarpoolResetSource, error)
 	Source(context.Context) (*CarpoolResetSource, error)
 	ClearBaseline(context.Context) error

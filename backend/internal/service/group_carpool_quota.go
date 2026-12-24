@@ -123,7 +123,7 @@ func (s *CarpoolQuotaService) syncGroupLimits(ctx context.Context, slot time.Tim
 	}
 }
 
-// Also maintain the admin estimates for eligible accounts without a carpool group.
+// Sample only active carpool accounts not already queried by this slot's quota sync.
 func (s *CarpoolQuotaService) sampleRemainingAccounts(ctx context.Context, sampled map[int64]carpoolQuotaSample) {
 	if s.cost == nil {
 		return

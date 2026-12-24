@@ -33,6 +33,7 @@ type sharedUsageAccountRepo struct {
 	AccountRepository
 	accounts []Account
 	groups   map[int64][]Account
+	calls    atomic.Int64
 	t        *testing.T
 }
 
@@ -61,6 +62,7 @@ func TestSharedSubscriptionUsageMembersShareOneSnapshot(t *testing.T) {
 }
 
 func (r *sharedUsageAccountRepo) ListWithFilters(_ context.Context, p pagination.PaginationParams, platform, kind, status, search string, groupID int64, privacy string) ([]Account, *pagination.PaginationResult, error) {
+	r.calls.Add(1)
 	require.Equal(r.t, 2, p.PageSize)
 	require.Empty(r.t, platform+kind+status+search+privacy, "do not hide disabled or unsupported extra bindings")
 	if r.groups != nil {
@@ -100,7 +102,10 @@ func (r *sharedUsageStatsStub) GetAccountWindowStats(_ context.Context, _ int64,
 func sharedUsageFixture(t *testing.T) (*SharedSubscriptionUsageService, *sharedUsageSubRepo, *sharedUsageAccountRepo, *sharedUsageQuotaStub, *sharedUsageStatsStub, *time.Time) {
 	t.Helper()
 	now := time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
-	subs := &sharedUsageSubRepo{sub: &UserSubscription{ID: 1, UserID: 7, GroupID: 10, Group: &Group{ID: 10, Status: StatusActive}, Status: SubscriptionStatusActive, ExpiresAt: now.Add(24 * time.Hour)}}
+	subs := &sharedUsageSubRepo{sub: &UserSubscription{
+		ID: 1, UserID: 7, GroupID: 10, Status: SubscriptionStatusActive, ExpiresAt: now.Add(24 * time.Hour),
+		Group: &Group{ID: 10, Status: StatusActive, Platform: PlatformOpenAI, SubscriptionType: SubscriptionTypeSubscription, CarpoolMembers: 4},
+	}}
 	accounts := &sharedUsageAccountRepo{t: t, accounts: []Account{{ID: 9, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive}}}
 	balance := "123.4500"
 	estimate := 50.0
@@ -175,11 +180,14 @@ func TestSharedSubscriptionUsageMembersShareOneSnapshotWithCorrection(t *testing
 }
 
 func TestSharedSubscriptionUsageAuthorizationBeforeCache(t *testing.T) {
-	for _, scenario := range []string{"other user", "expired", "revoked", "deleted", "deleted group"} {
+	for _, scenario := range []string{"other user", "expired", "revoked", "deleted", "deleted group", "inactive group", "mismatched group", "invalid group ID"} {
 		t.Run(scenario, func(t *testing.T) {
-			svc, subs, _, quota, _, now := sharedUsageFixture(t)
+			svc, subs, accounts, quota, _, now := sharedUsageFixture(t)
 			_, err := svc.Get(context.Background(), 7, 1)
 			require.NoError(t, err)
+			before := accounts.calls.Load()
+			// An inaccessible subscription must not reveal even the carpool setting.
+			subs.sub.Group.CarpoolMembers = 0
 			userID := int64(7)
 			switch scenario {
 			case "other user":
@@ -192,14 +200,74 @@ func TestSharedSubscriptionUsageAuthorizationBeforeCache(t *testing.T) {
 				subs.sub.DeletedAt = now
 			case "deleted group":
 				subs.sub.Group = nil
+			case "inactive group":
+				subs.sub.Group.Status = StatusDisabled
+			case "mismatched group":
+				subs.sub.Group.ID = 11
+			case "invalid group ID":
+				subs.sub.GroupID, subs.sub.Group.ID = 0, 0
 			}
 			result, err := svc.Get(context.Background(), userID, 1)
-			require.Error(t, err)
+			require.ErrorIs(t, err, ErrSubscriptionNotFound)
 			require.Equal(t, 404, infraerrors.Code(err))
 			require.Nil(t, result)
+			require.Equal(t, before, accounts.calls.Load())
 			require.Equal(t, int64(1), quota.calls.Load())
 		})
 	}
+}
+
+func TestSharedSubscriptionUsageRejectsIneligibleGroupsBeforeBindings(t *testing.T) {
+	for _, test := range []struct {
+		name, platform, subscriptionType string
+		members                          int
+	}{
+		{"disabled", PlatformOpenAI, SubscriptionTypeSubscription, 0},
+		{"too few members", PlatformOpenAI, SubscriptionTypeSubscription, 1},
+		{"too many members", PlatformOpenAI, SubscriptionTypeSubscription, 6},
+		{"other platform", PlatformAnthropic, SubscriptionTypeSubscription, 4},
+		{"standard group", PlatformOpenAI, SubscriptionTypeStandard, 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			svc, subs, accounts, quota, _, _ := sharedUsageFixture(t)
+			group := subs.sub.Group
+			group.Platform, group.SubscriptionType, group.CarpoolMembers = test.platform, test.subscriptionType, test.members
+
+			result, err := svc.Get(context.Background(), 7, 1)
+			require.ErrorIs(t, err, ErrCarpoolDisabled)
+			require.Equal(t, 403, infraerrors.Code(err))
+			require.Equal(t, "CARPOOL_DISABLED", infraerrors.Reason(err))
+			require.Nil(t, result)
+			require.Zero(t, accounts.calls.Load())
+			require.Zero(t, quota.calls.Load())
+			require.Empty(t, svc.cache)
+		})
+	}
+}
+
+func TestSharedSubscriptionUsageDisabledWithWarmCache(t *testing.T) {
+	svc, subs, accounts, quota, _, now := sharedUsageFixture(t)
+	subs.sub.Group.CarpoolMembers = 2
+	first, err := svc.Get(context.Background(), 7, 1)
+	require.NoError(t, err)
+	require.Equal(t, "ready", first.Status)
+	before := accounts.calls.Load()
+
+	// Old quota settings and the shared account snapshot do not grant access.
+	subs.sub.Group.CarpoolMembers = 0
+	subs.sub.Group.CarpoolQuotaSyncedAt = now
+	subs.sub.Group.WeeklyLimitUSD = new(400.0)
+	result, err := svc.Get(context.Background(), 7, 1)
+	require.ErrorIs(t, err, ErrCarpoolDisabled)
+	require.Nil(t, result)
+	require.Equal(t, before, accounts.calls.Load())
+	require.Equal(t, int64(1), quota.calls.Load())
+
+	subs.sub.Group.CarpoolMembers = 5
+	result, err = svc.Get(context.Background(), 7, 1)
+	require.NoError(t, err)
+	require.Equal(t, first, result)
+	require.Equal(t, int64(1), quota.calls.Load(), "preserve the account cooldown for eligible members")
 }
 
 func TestSharedSubscriptionUsageBindingStates(t *testing.T) {
@@ -221,6 +289,17 @@ func TestSharedSubscriptionUsageBindingStates(t *testing.T) {
 			require.Zero(t, quota.calls.Load())
 		})
 	}
+}
+
+func TestSharedSubscriptionUsageDisabledDuringRead(t *testing.T) {
+	svc, subs, accounts, quota, _, _ := sharedUsageFixture(t)
+	quota.beforeReturn = func() { subs.sub.Group.CarpoolMembers = 0 }
+
+	result, err := svc.Get(context.Background(), 7, 1)
+	require.ErrorIs(t, err, ErrCarpoolDisabled)
+	require.Nil(t, result)
+	require.Equal(t, int64(1), accounts.calls.Load(), "the recheck must stop before resolving bindings again")
+	require.Equal(t, int64(1), quota.calls.Load())
 }
 
 func TestSharedSubscriptionUsageRechecksAfterSlowRead(t *testing.T) {

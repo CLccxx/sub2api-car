@@ -27,6 +27,38 @@ func subscriptionCostTestDB(t *testing.T) *sql.DB {
 	return db
 }
 
+func TestSubscriptionCostPostgresCandidatesRequireCarpool(t *testing.T) {
+	db := subscriptionCostTestDB(t)
+	repo := NewSubscriptionCostRepository(db)
+	ctx := context.Background()
+	_, err := db.Exec(`INSERT INTO groups VALUES
+		(30,'active','openai','subscription',0,NULL,100), (40,'active','openai','standard',0,NULL,100),
+		(50,'active','openai','subscription',3,NULL,100), (60,'active','openai','subscription',3,NULL,100);
+		INSERT INTO accounts(id,platform,type,status,credentials)
+		SELECT id,'openai','oauth','active',jsonb_build_object('chatgpt_account_id',id::text) FROM generate_series(10,15) id;
+		INSERT INTO account_groups VALUES(9,30),(10,30),(11,40),(12,50),(13,50),(14,60);
+		UPDATE accounts SET status='disabled' WHERE id=13`)
+	require.NoError(t, err)
+	ids, err := repo.Candidates(ctx, 0, 32)
+	require.NoError(t, err)
+	require.Equal(t, []int64{9, 14}, ids, "one sample per eligible account; skip ordinary, balance, ambiguous and unbound accounts")
+	ids, err = repo.Candidates(ctx, 9, 1)
+	require.NoError(t, err)
+	require.Equal(t, []int64{14}, ids)
+	monitor := NewCarpoolResetMonitorRepository(db)
+	enabled, err := monitor.HasCarpoolGroup(ctx, 9)
+	require.NoError(t, err)
+	require.True(t, enabled)
+	_, err = db.Exec(`UPDATE groups SET carpool_members=0`)
+	require.NoError(t, err)
+	enabled, err = monitor.HasCarpoolGroup(ctx, 9)
+	require.NoError(t, err)
+	require.False(t, enabled, "a queued account must not be queried after its last carpool closes")
+	ids, err = repo.Candidates(ctx, 0, 32)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+}
+
 func TestSubscriptionCostPostgresTenMinuteLifecycle(t *testing.T) {
 	db := subscriptionCostTestDB(t)
 	ctx := context.Background()

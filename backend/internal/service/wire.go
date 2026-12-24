@@ -206,6 +206,7 @@ func ProvideOpenAIQuotaService(
 ) *OpenAIQuotaService {
 	service := NewOpenAIQuotaService(accountRepo, proxyRepo, tokenProvider, privacyClientFactory, referralClient)
 	service.agentIdentityWS = openAIGatewayService
+	service.hasCarpoolGroup = resetMonitorRepo.HasCarpoolGroup
 	service.resetReceiptRecorder = resetMonitorRepo
 	service.resetCoordinator = resetCoordinator
 	service.subscriptionCost = subscriptionCost
