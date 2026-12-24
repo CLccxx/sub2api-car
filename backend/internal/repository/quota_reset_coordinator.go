@@ -162,6 +162,18 @@ func (r *quotaResetCoordinator) Run(ctx context.Context, accountID int64, credit
 	}
 	result, err := execute(ctx, op.creditID, op.requestID)
 	if err != nil {
+		var notSent *service.QuotaResetNotSentError
+		if op.dispatchCount == 1 && errors.As(err, &notSent) {
+			// The session lock is still held. Release only this unsent intent so
+			// re-enabling auto reset can retry the same stable request ID.
+			cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), quotaResetStorageTimeout)
+			defer cancelCleanup()
+			if _, cleanupErr := conn.ExecContext(cleanupCtx, `DELETE FROM quota_reset_operations
+				WHERE account_id=$1 AND request_id=$2 AND credit_id=$3 AND status='pending' AND dispatch_count=1`,
+				accountID, op.requestID, op.creditID); cleanupErr != nil {
+				return nil, quotaResetStorageError()
+			}
+		}
 		return nil, err
 	}
 	status := quotaResetOutcome(result)

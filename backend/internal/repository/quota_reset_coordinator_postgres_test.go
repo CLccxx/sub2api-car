@@ -53,6 +53,33 @@ func quotaResetNoExecute(t *testing.T) func(context.Context, string, string) (*s
 	}
 }
 
+func TestQuotaResetCoordinatorPostgresUnsentAutoReset(t *testing.T) {
+	db := quotaResetTestDB(t)
+	coordinator := NewQuotaResetCoordinator(db)
+	ctx := context.Background()
+	disabled := errors.New("disabled before sending")
+	notSent := func(context.Context, string, string) (*service.OpenAIQuotaResetResult, error) {
+		return nil, &service.QuotaResetNotSentError{Err: disabled}
+	}
+	_, err := coordinator.Run(ctx, 9, "card", "request", notSent)
+	require.ErrorIs(t, err, disabled)
+	var pending int
+	require.NoError(t, db.QueryRow(`SELECT count(*) FROM quota_reset_operations WHERE account_id=9 AND status='pending'`).Scan(&pending))
+	require.Zero(t, pending)
+
+	// Re-enabling the account reuses the same request ID. A subsequent missed
+	// dispatch must not release the lock if a previous attempt timed out.
+	_, err = coordinator.Run(ctx, 9, "card", "request", func(context.Context, string, string) (*service.OpenAIQuotaResetResult, error) {
+		return nil, context.DeadlineExceeded
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	_, err = coordinator.Run(ctx, 9, "card", "request", notSent)
+	require.ErrorIs(t, err, disabled)
+	quotaResetAssertOperation(t, db, 9, "request", "card", "pending")
+	_, err = coordinator.Run(ctx, 9, "other-card", "other-request", quotaResetNoExecute(t))
+	quotaResetAssertBusy(t, err)
+}
+
 func TestQuotaResetCoordinatorPostgresReplayAndDurableIntent(t *testing.T) {
 	db := quotaResetTestDB(t)
 	want := &service.OpenAIQuotaResetResult{Code: "ok", WindowsReset: 2,

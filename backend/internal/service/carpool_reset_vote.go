@@ -34,7 +34,7 @@ func ProvideCarpoolResetVoteService(repo CarpoolResetVoteRepository, quota *Open
 	s := &CarpoolResetVoteService{repo: repo, quota: quota, coordinator: coordinator, monitor: monitor, monitorService: monitorService, shared: shared,
 		ctx: ctx, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{}),
 		consume: func(ctx context.Context, a int64, card, key string) (*OpenAIQuotaResetResult, error) {
-			return quota.resetCreditRaw(ctx, a, card, key, true)
+			return quota.resetCreditRaw(ctx, a, card, key, quotaResetVote)
 		}}
 	s.postReset = func(ctx context.Context, id int64) bool {
 		result := RunOpenAIQuotaResetPostProcess(ctx, id, voteReadOnlyPostReset{quota}, recoverer, nil)

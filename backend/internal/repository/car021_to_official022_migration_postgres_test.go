@@ -24,11 +24,17 @@ const (
 	car022UltrafastMigration  = "251_group_force_openai_ultrafast.sql"
 	car022RollupMigration     = "251_group_usage_rollup_nonblocking_build.sql"
 	ultrafastPricingMigration = "252_channel_pricing_ultrafast_multiplier.sql"
-	// Official SQL first published in v0.2.28. Every reconstruction of a
-	// pre-v0.2.28 release below must exclude it, exactly like the carpool
-	// custom files, so the pinned historical manifests stay reproducible.
+
 	officialOllamaCloudMonitorMigration = "243_ollama_cloud_channel_monitor_provider.sql"
+	officialImagePrice8KMigration       = "253_group_image_price_8k.sql"
 )
+
+// Exclude later official SQL by full filename: car releases already have their own 253.
+func excludePost025Migrations(pending map[string]bool) map[string]bool {
+	pending[officialOllamaCloudMonitorMigration] = true // v0.2.28
+	pending[officialImagePrice8KMigration] = true       // v0.2.32
+	return pending
+}
 
 // Pin both exact bytes (including whitespace) and the runner's TrimSpace SHA256.
 // These manifest digests were computed from git objects, NOT the merged FS:
@@ -58,10 +64,9 @@ func carCustomMigrations() map[string]bool {
 
 func assertCar022PublishedMigrationBytes(t *testing.T) {
 	t.Helper()
-	pending := map[string]bool{
+	pending := excludePost025Migrations(map[string]bool{
 		car022UltrafastMigration: true, car022RollupMigration: true, ultrafastPricingMigration: true,
-		officialOllamaCloudMonitorMigration: true,
-	}
+	})
 	car, _ := migrationFixtureFS(t, pending)
 	for name := range carCustomMigrations() {
 		pending[name] = true
@@ -139,12 +144,11 @@ func TestCar021ToOfficial022PostgresPreservesData(t *testing.T) {
 			db := officialToCarTestDB(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
-			pending := map[string]bool{
+			pending := excludePost025Migrations(map[string]bool{
 				car022BonusMigration: !tc.bonus, car022TradesMigration: !tc.trades, car022PriceMigration: !tc.price,
 				car022UltrafastMigration: !tc.ultrafast, car022RollupMigration: !tc.rollup,
-				ultrafastPricingMigration:           true,
-				officialOllamaCloudMonitorMigration: true,
-			}
+				ultrafastPricingMigration: true,
+			})
 			baseline, files := migrationFixtureFS(t, pending)
 			require.Len(t, baseline, tc.baselineCount)
 			require.NoError(t, applyMigrationsFS(ctx, db, baseline), "build source schema from unchanged released SQL")
@@ -178,6 +182,7 @@ func TestCar021ToOfficial022PostgresPreservesData(t *testing.T) {
 			var firstViews map[string]string
 			for pass := 1; pass <= 2; pass++ {
 				require.NoError(t, ApplyMigrations(ctx, db), "upgrade pass %d", pass)
+				assertUnsetImagePrice8K(t, ctx, db)
 				require.Equal(t, sourceRows, car022MigrationSnapshot(t, ctx, db, sourceColumns), "all original rows/columns, pass %d", pass)
 				current := car022MigrationLedger(t, ctx, db)
 				require.Len(t, current, len(files))
@@ -245,13 +250,12 @@ func TestCar021ToOfficial022PostgresPreservesData(t *testing.T) {
 
 func TestOfficial024SyncPublishedMigrationBytes(t *testing.T) {
 	// Pinned from the release Git objects, not the merged filesystem.
-	car, files := migrationFixtureFS(t, map[string]bool{ultrafastPricingMigration: true, officialOllamaCloudMonitorMigration: true})
+	car, files := migrationFixtureFS(t, excludePost025Migrations(map[string]bool{ultrafastPricingMigration: true}))
 	assertMigrationFixtureManifest(t, car, "v0.2.22-car.1 (a0d0c93ec)", 313,
 		"da69ca4c7ed0712beacda60fbb751f78e28b4866bd89308e2cda533c61a15807",
 		"307505b052fe4ffe36cafc3172c6ac530f7cb543fd661361d4cc3e962ac51cab")
-	require.Len(t, files, 315, "only the approved ultrafast pricing SQL plus the official 0.2.28 monitor provider SQL are new to car.1")
-	officialPending := carCustomMigrations()
-	officialPending[officialOllamaCloudMonitorMigration] = true
+	require.Len(t, files, 316, "only ultrafast pricing, Ollama Cloud monitoring and 8K image pricing are new to car.1")
+	officialPending := excludePost025Migrations(carCustomMigrations())
 	official, _ := migrationFixtureFS(t, officialPending)
 	assertMigrationFixtureManifest(t, official, "official v0.2.24 (7515db6dc)", 305,
 		"14ecb1a7589a712a246d738e5d91bc90d6ac1569c1fbd5006e9a1c33b3a124a6",
@@ -259,15 +263,14 @@ func TestOfficial024SyncPublishedMigrationBytes(t *testing.T) {
 }
 
 func TestOfficial024SyncPostgresPreservesData(t *testing.T) {
-	officialPending := carCustomMigrations()
-	officialPending[officialOllamaCloudMonitorMigration] = true
+	officialPending := excludePost025Migrations(carCustomMigrations())
 	for _, tc := range []struct {
 		name          string
 		pending       map[string]bool
 		baselineCount int
 		isCar         bool
 	}{
-		{"v0.2.22-car.1", map[string]bool{ultrafastPricingMigration: true, officialOllamaCloudMonitorMigration: true}, 313, true},
+		{"v0.2.22-car.1", excludePost025Migrations(map[string]bool{ultrafastPricingMigration: true}), 313, true},
 		{"official-v0.2.24", officialPending, 305, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -302,6 +305,7 @@ func TestOfficial024SyncPostgresPreservesData(t *testing.T) {
 			}
 
 			require.NoError(t, ApplyMigrations(ctx, db), "upgrade to the merged migration set")
+			assertUnsetImagePrice8K(t, ctx, db)
 			require.Equal(t, sourceRows, car022MigrationSnapshot(t, ctx, db, sourceColumns), "preserve all original rows and columns")
 			current := car022MigrationLedger(t, ctx, db)
 			require.Len(t, current, len(files))
@@ -356,35 +360,64 @@ func TestOfficial025SyncPublishedMigrationBytes(t *testing.T) {
 
 func official025MigrationFixtures(t *testing.T) (official, car fstest.MapFS) {
 	t.Helper()
-	// Directly pinned from the tagged Git trees. Official v0.2.24 → v0.2.25
-	// changed no SQL; the merged SQL set must still match car.2 exactly.
-	officialPending := carCustomMigrations()
-	officialPending[officialOllamaCloudMonitorMigration] = true
+	// Official v0.2.24 → v0.2.25 changed no SQL.
+	officialPending := excludePost025Migrations(carCustomMigrations())
 	official, _ = migrationFixtureFS(t, officialPending)
 	assertMigrationFixtureManifest(t, official, "official v0.2.25 (348997267)", 305,
 		"14ecb1a7589a712a246d738e5d91bc90d6ac1569c1fbd5006e9a1c33b3a124a6",
 		"1d018b21afba76dad43b048c39c3ee83d3f7bf3d16178d38e5d720260b7a2879")
-	car, _ = migrationFixtureFS(t, map[string]bool{officialOllamaCloudMonitorMigration: true})
+	car, _ = migrationFixtureFS(t, excludePost025Migrations(map[string]bool{}))
 	assertMigrationFixtureManifest(t, car, "v0.2.24-car.2 (74e64d4b4)", 314,
 		"926ebd922a940469eb24f6ee3103ad902dc31c19559b933c4c6285183d51b8cc",
 		"fe3f6a0664a33fc1c2b3676f3a060a95d83871a976adf2b0f18434eaed931605")
 	return official, car
 }
 
+func TestOfficial032SyncPublishedMigrationBytes(t *testing.T) {
+	official032MigrationFixtures(t)
+}
+
+func official032MigrationFixtures(t *testing.T) (official, car fstest.MapFS) {
+	t.Helper()
+	// Each tagged tree contains one of the two independent 253 migrations.
+	car, _ = migrationFixtureFS(t, map[string]bool{officialImagePrice8KMigration: true})
+	assertMigrationFixtureManifest(t, car, "v0.2.30-car.1 (6ddc829b6)", 315,
+		"b74f4df6d50e8b0cf8d929ab7e1f0195d658ff30da45928adea428e95c301ee6",
+		"a4e43bd3114951a793e178ba6bbad70a8b65394db67ff8ffbacf653f085c4f73")
+	official, _ = migrationFixtureFS(t, carCustomMigrations())
+	assertMigrationFixtureManifest(t, official, "official v0.2.32 (998890b2d)", 307,
+		"3dc32791232b525a3196010d9ab86d16447a073466dcac7ee3c6efe0ee60f523",
+		"1465bcea4e0e4057a9f84ddcfe5a7f80681adce92c51bd8b40a9aa9425d7c707")
+	return official, car
+}
+
 func TestOfficial025SyncPostgres(t *testing.T) {
 	official, car := official025MigrationFixtures(t)
-	// The full merged set also carries the official 0.2.28 monitor provider SQL,
-	// which is pending relative to every v0.2.25-era baseline below.
-	full, _ := migrationFixtureFS(t, nil)
-	for _, tc := range []struct {
-		name     string
-		baseline fstest.MapFS
-		isCar    bool
-	}{
+	assertMigrationSyncPostgres(t, []migrationSyncCase{
 		{name: "v0.2.24-car.2", baseline: car, isCar: true},
 		{name: "official-v0.2.25", baseline: official},
 		{name: "fresh-install"},
-	} {
+	})
+}
+
+func TestOfficial032SyncPostgres(t *testing.T) {
+	official, car := official032MigrationFixtures(t)
+	assertMigrationSyncPostgres(t, []migrationSyncCase{
+		{name: "v0.2.30-car.1", baseline: car, isCar: true},
+		{name: "official-v0.2.32", baseline: official},
+	})
+}
+
+type migrationSyncCase struct {
+	name     string
+	baseline fstest.MapFS
+	isCar    bool
+}
+
+func assertMigrationSyncPostgres(t *testing.T, cases []migrationSyncCase) {
+	t.Helper()
+	full, _ := migrationFixtureFS(t, nil)
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			db := officialToCarTestDB(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -392,13 +425,23 @@ func TestOfficial025SyncPostgres(t *testing.T) {
 
 			var sourceColumns map[string][]string
 			var sourceRows, sourceViews, historical map[string]string
+			_, has8K := tc.baseline[officialImagePrice8KMigration]
 			if tc.baseline != nil {
 				require.NoError(t, applyMigrationsFS(ctx, db, tc.baseline), "build source schema from released SQL")
+				assertCar022ColumnPresence(t, ctx, db, "groups", "image_price_8k", has8K)
+				assertCar022ColumnPresence(t, ctx, db, "carpool_quota_trades", "sale_price_cents", tc.isCar)
 				if tc.isCar {
 					seedOfficial025CarData(t, ctx, db)
 					sourceViews = car022TradeViewSnapshot(t, ctx, db)
 				} else {
 					seedOfficial025OfficialData(t, ctx, db)
+				}
+				// A configured 4K price must not be copied into the new tier.
+				_, err := db.ExecContext(ctx, `UPDATE groups SET image_price_4k=0.12345678 WHERE id=92001`)
+				require.NoError(t, err)
+				if has8K {
+					_, err = db.ExecContext(ctx, `UPDATE groups SET image_price_8k=0.87654321 WHERE id=92001`)
+					require.NoError(t, err)
 				}
 				sourceColumns = car022MigrationColumns(t, ctx, db)
 				sourceRows = car022MigrationSnapshot(t, ctx, db, sourceColumns)
@@ -417,7 +460,8 @@ func TestOfficial025SyncPostgres(t *testing.T) {
 				require.Equal(t, sourceRows, car022MigrationSnapshot(t, ctx, db, sourceColumns), "preserve all pre-upgrade rows and columns")
 			}
 			if tc.isCar {
-				require.Equal(t, sourceColumns, columns, "the post-car.2 official SQL must not change carpool columns")
+				sourceColumns["groups"] = append(sourceColumns["groups"], "image_price_8k")
+				require.Equal(t, sourceColumns, columns, "only groups.image_price_8k may be added to the released car schema")
 				require.Equal(t, sourceViews, car022TradeViewSnapshot(t, ctx, db), "preserve account cycles and trade entitlements")
 				assertCar022TradeEntitlements(t, ctx, db)
 			} else {
@@ -442,6 +486,14 @@ func TestOfficial025SyncPostgres(t *testing.T) {
 				}
 			}
 
+			var valid8K bool
+			require.NoError(t, db.QueryRowContext(ctx, `SELECT data_type='numeric' AND numeric_precision=20 AND numeric_scale=8
+				AND is_nullable='YES' AND column_default IS NULL FROM information_schema.columns
+				WHERE table_schema='public' AND table_name='groups' AND column_name='image_price_8k'`).Scan(&valid8K))
+			require.True(t, valid8K, "8K pricing must be nullable numeric(20,8) without a default")
+			if !has8K {
+				assertUnsetImagePrice8K(t, ctx, db)
+			}
 			rows := car022MigrationSnapshot(t, ctx, db, columns)
 			views := car022TradeViewSnapshot(t, ctx, db)
 			require.NoError(t, ApplyMigrations(ctx, db), "restart after migration")
@@ -510,6 +562,13 @@ func seedUltrafastMigrationPricing(t *testing.T, ctx context.Context, db *sql.DB
 		 VALUES(99103,99101,100000,NULL,1.234567,1);
 	`)
 	require.NoError(t, err)
+}
+
+func assertUnsetImagePrice8K(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	var priced int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(image_price_8k) FROM groups`).Scan(&priced))
+	require.Zero(t, priced, "8K prices must remain NULL unless explicitly configured")
 }
 
 func assertCar022ColumnPresence(t *testing.T, ctx context.Context, db *sql.DB, table, column string, expected bool) {
