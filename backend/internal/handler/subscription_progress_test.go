@@ -84,7 +84,7 @@ func TestSubscriptionProgressUsesCurrentWindows(t *testing.T) {
 		c, _ := gin.CreateTestContext(rec)
 		c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/subscriptions/progress", nil)
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 23})
-		NewSubscriptionHandler(svc).GetProgress(c)
+		NewSubscriptionHandler(svc, nil, nil).GetProgress(c)
 		require.Equal(t, http.StatusOK, rec.Code)
 		var result struct {
 			Data []SubscriptionProgressInfo `json:"data"`

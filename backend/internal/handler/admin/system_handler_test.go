@@ -129,7 +129,6 @@ func newSystemHandlerTestRouter(t *testing.T, updateSvc *systemHandlerUpdateServ
 	router.GET("/api/v1/admin/system/update-status", handler.GetUpdateStatus)
 	router.POST("/api/v1/admin/system/rollback", handler.Rollback)
 	router.GET("/api/v1/admin/system/rollback-versions", handler.GetRollbackVersions)
-	router.POST("/api/v1/admin/system/restart", handler.RestartService)
 	return router
 }
 
