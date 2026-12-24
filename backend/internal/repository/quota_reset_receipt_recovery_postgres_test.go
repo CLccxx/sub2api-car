@@ -63,7 +63,8 @@ func TestCarpoolVotePendingReconcilesConfirmedResetsWithoutProposals(t *testing.
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			require.NoError(t, NewCarpoolResetMonitorRepository(db).RecordResetReceipt(ctx, 9,
 				service.CarpoolResetIdentityHash(receipt.identity), service.CarpoolResetIdentityHash(receipt.request), time.Now(), 1))
-			_, err = db.Exec(`UPDATE accounts SET credentials='{"chatgpt_account_id":"replacement"}' WHERE id=9`)
+			_, err = db.Exec(`UPDATE groups SET carpool_members=0;
+				UPDATE accounts SET credentials='{"chatgpt_account_id":"replacement"}' WHERE id=9`)
 			require.NoError(t, err)
 
 			ids, err := NewCarpoolResetVoteRepository(db).Pending(ctx)

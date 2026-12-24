@@ -46,7 +46,7 @@ func carpoolMonitorSchemaDB(t *testing.T, accountScope bool) *sql.DB {
 		 starts_at timestamptz DEFAULT now(), expires_at timestamptz DEFAULT now()+interval '1 day', updated_at timestamptz DEFAULT now(),
 		 daily_usage_usd numeric DEFAULT 10, weekly_usage_usd numeric DEFAULT 20, monthly_usage_usd numeric DEFAULT 30,
 		 daily_window_start timestamptz DEFAULT now()-interval '1 day', weekly_window_start timestamptz DEFAULT now()-interval '1 day', monthly_window_start timestamptz DEFAULT now()-interval '1 day');
-		INSERT INTO groups VALUES (10,'active','openai','subscription',4,NULL,325), (20,'active','openai','subscription',0,NULL,99);
+		INSERT INTO groups VALUES (10,'active','openai','subscription',4,NULL,325), (20,'active','openai','subscription',2,NULL,99);
 		INSERT INTO accounts (id,platform,type,status,credentials) VALUES (9,'openai','oauth','active','{"chatgpt_account_id":"shared"}');
 		INSERT INTO account_groups VALUES(9,10),(9,20);
 		INSERT INTO user_subscriptions(id,user_id,group_id,status) VALUES (1,1,10,'active'), (2,2,20,'active'), (3,3,10,'suspended');
@@ -104,7 +104,7 @@ func TestCarpoolResetMonitorPostgresExactlyOnce(t *testing.T) {
 	result, err := repo.ApplyEvent(ctx, event.ID, now, now.Truncate(24*time.Hour))
 	require.NoError(t, err)
 	require.Equal(t, "completed", result.Status)
-	require.Equal(t, 2, result.ResetCount, "account scope includes its ordinary subscription group")
+	require.Equal(t, 2, result.ResetCount, "account scope includes both enabled carpool groups")
 	var daily, weekly, monthly float64
 	var window time.Time
 	for _, id := range []int64{1, 2} {
@@ -630,7 +630,8 @@ func TestCarpoolResetMonitorPostgresConcurrentInstances(t *testing.T) {
 
 func TestCarpoolResetMonitorPostgresAccountScope(t *testing.T) {
 	db := carpoolMonitorTestDB(t)
-	_, err := db.Exec(`INSERT INTO groups VALUES(30,'active','openai','subscription',5,NULL,400),(40,'active','openai','standard',0,NULL,0),(50,'active','openai','subscription',4,NULL,500),(60,'active','openai','subscription',5,NULL,500);
+	_, err := db.Exec(`UPDATE groups SET carpool_members=0 WHERE id=20;
+ INSERT INTO groups VALUES(30,'active','openai','subscription',5,NULL,400),(40,'active','openai','standard',0,NULL,0),(50,'active','openai','subscription',4,NULL,500),(60,'active','openai','subscription',5,NULL,500);
  INSERT INTO accounts(id,platform,type,status,credentials) VALUES(8,'openai','oauth','active','{"chatgpt_account_id":"other"}');
  INSERT INTO account_groups VALUES(9,30),(9,40),(8,50),(8,60);
  INSERT INTO user_subscriptions(id,user_id,group_id,status) VALUES(5,5,30,'active'),(6,6,40,'active'),(7,7,50,'active'),(8,8,60,'active')`)
@@ -648,10 +649,10 @@ func TestCarpoolResetMonitorPostgresAccountScope(t *testing.T) {
 	require.NotNil(t, event)
 	result, err := r.ApplyEvent(context.Background(), event.ID, now.Add(time.Minute), now)
 	require.NoError(t, err)
-	require.Equal(t, 3, result.ResetCount)
+	require.Equal(t, 2, result.ResetCount)
 	var resetIDs string
 	require.NoError(t, db.QueryRow(`SELECT string_agg(id::text,',' ORDER BY id) FROM user_subscriptions WHERE weekly_usage_usd=0`).Scan(&resetIDs))
-	require.Equal(t, "1,2,5", resetIDs, "ordinary subscriptions included, balance and other accounts excluded")
+	require.Equal(t, "1,5", resetIDs, "only carpool subscriptions sharing this account are reset")
 }
 
 func TestCarpoolResetMonitorPostgresOrdinaryOAuthSources(t *testing.T) {
@@ -664,16 +665,12 @@ func TestCarpoolResetMonitorPostgresOrdinaryOAuthSources(t *testing.T) {
 	r := NewCarpoolResetMonitorRepository(db)
 	sources, err := r.Sources(context.Background())
 	require.NoError(t, err)
-	require.Len(t, sources, 1)
-	require.EqualValues(t, 9, sources[0].AccountID)
-	_, event, now := carpoolMonitorPendingEvent(t, db)
-	result, err := r.ApplyEvent(context.Background(), event.ID, now, now)
+	require.Empty(t, sources, "ordinary subscription accounts must not be polled")
+	source, err := r.SourceForAccount(context.Background(), 9)
 	require.NoError(t, err)
-	require.Equal(t, 2, result.ResetCount)
-	e, err := NewCarpoolResetVoteRepository(db).Eligibility(context.Background(), 1, 1)
-	require.NoError(t, err)
-	require.Empty(t, e.BlockedReason)
-	require.Equal(t, 2, e.RequiredCount)
+	require.Nil(t, source)
+	_, err = NewCarpoolResetVoteRepository(db).Eligibility(context.Background(), 1, 1)
+	require.ErrorIs(t, err, service.ErrCarpoolDisabled)
 }
 
 func TestCarpoolResetMonitorPostgresIndependentAccounts(t *testing.T) {

@@ -19,7 +19,8 @@ func NewSubscriptionCostRepository(db *sql.DB) service.SubscriptionCostRepositor
 }
 
 func (r *subscriptionCostRepository) Candidates(ctx context.Context, after int64, limit int) ([]int64, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT id FROM accounts WHERE id>$1 AND deleted_at IS NULL AND platform='openai' AND type='oauth' AND parent_account_id IS NULL AND status='active' AND (NOT auto_pause_on_expired OR expires_at IS NULL OR expires_at>now()) AND btrim(COALESCE(credentials->>'chatgpt_account_id',''))<>'' ORDER BY id LIMIT $2`, after, limit)
+	rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT a.id`+carpoolSourceAccounts+`
+ AND a.id>$1 ORDER BY a.id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
 	}

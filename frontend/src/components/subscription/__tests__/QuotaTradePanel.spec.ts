@@ -316,6 +316,17 @@ describe('subscriber quota trade panel', () => {
     expect(w.text()).toContain('quotaTrades.disabled')
   })
 
+  it('pauses polling on a disabled market and resumes after a successful manual refresh', async () => {
+    mocks.listQuotaTrades.mockResolvedValueOnce(snapshot({ enabled: false }))
+    const w = open(); await flushPromises()
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(mocks.listQuotaTrades).toHaveBeenCalledTimes(1)
+    await w.get('[data-test="refresh-trades"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="create-trade"]').exists()).toBe(true)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.listQuotaTrades).toHaveBeenCalledTimes(3)
+  })
   it('ignores superseded market reads and late failures on unmount', async () => {
     let finish!: (value: SubscriptionQuotaTrades) => void
     mocks.listQuotaTrades.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

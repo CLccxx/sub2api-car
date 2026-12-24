@@ -109,7 +109,7 @@ const props = defineProps<{
   sevenDayUsedPercent?: number | null
   usageAvailable: boolean
 }>()
-const emit = defineEmits<{ completed: [proposalId: number] }>()
+const emit = defineEmits<{ completed: [proposalId: number]; 'carpool-disabled': [] }>()
 const { t, locale } = useI18n()
 const view = ref<ResetVoteView | null>(null)
 const loadFailed = ref(false)
@@ -225,6 +225,15 @@ function acceptStatus(result: ResetVoteView) {
   }
 }
 
+function handleFailure(error: unknown, failure: typeof loadFailed) {
+  failure.value = true
+  const apiError = error as { status?: number; reason?: string } | null
+  if (apiError?.status === 403 && apiError.reason === 'CARPOOL_DISABLED') {
+    stopRequest()
+    emit('carpool-disabled')
+  }
+}
+
 async function readStatus() {
   now.value = Date.now()
   if (disposed || expired.value || submitting.value) return
@@ -241,8 +250,8 @@ async function readStatus() {
       }
       acceptStatus(result)
     }
-  } catch {
-    if (isCurrent(current, signal)) loadFailed.value = true
+  } catch (error) {
+    if (isCurrent(current, signal)) handleFailure(error, loadFailed)
   } finally {
     if (isCurrent(current, signal)) schedulePoll()
   }
@@ -271,8 +280,8 @@ async function create() {
     saveRequestId(null)
     confirmationOpen.value = false
     acceptStatus(result)
-  } catch {
-    if (isCurrent(current, signal)) actionFailed.value = true
+  } catch (error) {
+    if (isCurrent(current, signal)) handleFailure(error, actionFailed)
   } finally {
     if (isCurrent(current, signal)) { submitting.value = null; schedulePoll() }
   }
@@ -288,8 +297,8 @@ async function agree() {
   try {
     const result = await subscriptionsAPI.agreeResetVote(props.subscriptionId, id, { signal })
     if (isCurrent(current, signal)) acceptStatus(result)
-  } catch {
-    if (isCurrent(current, signal)) actionFailed.value = true
+  } catch (error) {
+    if (isCurrent(current, signal)) handleFailure(error, actionFailed)
   } finally {
     if (isCurrent(current, signal)) { submitting.value = null; schedulePoll() }
   }

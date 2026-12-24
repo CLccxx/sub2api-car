@@ -67,6 +67,7 @@
       :seven-day-used-percent="utilization"
       :usage-available="!loading && !failed && !rolledOver && usage?.status === 'ready'"
       @completed="emit('reset-completed', $event)"
+      @carpool-disabled="emit('carpool-disabled')"
     >
       <div v-if="showUsageMetrics" class="min-w-0">
         <dt class="text-xs text-gray-500 dark:text-gray-400">{{ t('userSubscriptions.sharedUsage.points') }}</dt>
@@ -90,7 +91,11 @@ import ResetVotePanel from './ResetVotePanel.vue'
 import { formatDateTimeToMinute } from '@/utils/format'
 
 const props = withDefaults(defineProps<{ subscriptionId: number; expiresAt: string | null; refreshKey?: number }>(), { refreshKey: 0 })
-const emit = defineEmits<{ 'reset-completed': [proposalId: number]; 'estimate-updated': [estimate: number | null] }>()
+const emit = defineEmits<{
+  'reset-completed': [proposalId: number]
+  'estimate-updated': [estimate: number | null]
+  'carpool-disabled': []
+}>()
 const { t } = useI18n()
 const usage = ref<SharedAccountUsage | null>(null)
 const loading = ref(false)
@@ -175,8 +180,10 @@ async function load() {
     now.value = Date.now()
     const next = Date.parse(result.refresh_available_at ?? '')
     retryAt.value = Number.isFinite(next) ? next : now.value + 60_000
-  } catch {
+  } catch (error) {
     if (signal.aborted || request !== generation) return
+    const apiError = error as { status?: number; reason?: string } | null
+    if (apiError?.status === 403 && apiError.reason === 'CARPOOL_DISABLED') emit('carpool-disabled')
     usage.value = null
     failed.value = true
     retryAt.value = Date.now() + 60_000

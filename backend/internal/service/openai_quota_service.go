@@ -147,6 +147,7 @@ type OpenAIQuotaService struct {
 	referralClient       OpenAIReferralClient
 	agentIdentityTaskMu  sync.Mutex
 	agentIdentityWS      agentIdentityWSConnectionInvalidator
+	hasCarpoolGroup      func(context.Context, int64) (bool, error)
 	resetReceiptRecorder CarpoolResetReceiptRecorder
 	resetCoordinator     QuotaResetCoordinator
 }
@@ -180,6 +181,17 @@ func isOpenAIQuotaReadOnly(ctx context.Context) bool {
 // QueryUsageReadOnly never registers/replaces agent tasks or invalidates active
 // gateway connections. Subscriber reads must not perform operator recovery.
 func (s *OpenAIQuotaService) QueryUsageReadOnly(ctx context.Context, accountID int64) (*OpenAIQuotaUsage, error) {
+	// A scheduled batch may sit in the queue for minutes. Recheck before
+	// preparing credentials; regular admin and automatic resets use QueryUsage.
+	if s.hasCarpoolGroup != nil {
+		enabled, err := s.hasCarpoolGroup(ctx, accountID)
+		if err != nil {
+			return nil, err
+		}
+		if !enabled {
+			return nil, ErrCarpoolDisabled
+		}
+	}
 	return s.QueryUsage(context.WithValue(ctx, openAIQuotaReadOnlyKey{}, true), accountID)
 }
 

@@ -10,6 +10,24 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestQueryUsageReadOnlyRechecksQueuedCarpoolAccount(t *testing.T) {
+	// No credential provider or HTTP client is needed when the account is no
+	// longer eligible or the eligibility check fails.
+	for _, lookupErr := range []error{nil, context.DeadlineExceeded} {
+		svc := &OpenAIQuotaService{hasCarpoolGroup: func(_ context.Context, id int64) (bool, error) {
+			require.EqualValues(t, 20, id)
+			return false, lookupErr
+		}}
+		usage, err := svc.QueryUsageReadOnly(t.Context(), 20)
+		require.Nil(t, usage)
+		if lookupErr == nil {
+			require.ErrorIs(t, err, ErrCarpoolDisabled)
+		} else {
+			require.ErrorIs(t, err, lookupErr)
+		}
+	}
+}
+
 func TestQueryUsageReadOnlyNeverRecoversAgentIdentityTask(t *testing.T) {
 	for _, taskID := range []string{"task-expired", ""} {
 		t.Run(taskID, func(t *testing.T) {

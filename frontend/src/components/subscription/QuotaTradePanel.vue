@@ -195,7 +195,8 @@ async function load() {
   } finally {
     if (!disposed && request === generation) {
       loading.value = false
-      timer = setTimeout(() => void load(), 30_000)
+      // A disabled market can still offer history; manual refresh can resume polling.
+      if (snapshot.value?.enabled !== false) timer = setTimeout(() => void load(), 30_000)
     }
   }
 }

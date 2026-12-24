@@ -451,6 +451,33 @@ func TestCarpoolVotePostgresApplyAndPollLockOrder(t *testing.T) {
 	require.NoError(t, <-result)
 }
 
+func TestCarpoolVotePostgresDisabledGroupIsIsolated(t *testing.T) {
+	db := carpoolVoteTestDB(t)
+	ctx := context.Background()
+	_, err := db.Exec(`UPDATE groups SET carpool_members=0 WHERE id=20; INSERT INTO account_groups VALUES(9,20)`)
+	require.NoError(t, err)
+	r, v := createTestVote(t, db)
+	require.Equal(t, 4, v.RequiredCount, "a non-carpool subscriber sharing the account cannot be required to vote")
+	_, err = r.View(ctx, 1, 5)
+	require.ErrorIs(t, err, service.ErrSubscriptionNotFound, "check ownership before revealing group configuration")
+	_, err = r.Eligibility(ctx, 5, 5)
+	require.ErrorIs(t, err, service.ErrCarpoolDisabled)
+	_, err = r.View(ctx, 5, 5)
+	require.ErrorIs(t, err, service.ErrCarpoolDisabled)
+	_, err = r.Agree(ctx, 5, 5, v.Proposal.ID)
+	require.ErrorIs(t, err, service.ErrCarpoolDisabled)
+	_, err = r.Create(ctx, 5, 5, "00000000-0000-4000-8000-000000000005", service.CarpoolVoteEligibility{}, service.CarpoolResetObservation{})
+	require.ErrorIs(t, err, service.ErrCarpoolDisabled)
+
+	_, err = db.Exec(`UPDATE groups SET carpool_members=0 WHERE id=10`)
+	require.NoError(t, err)
+	_, err = r.Creation(ctx, 1, 1, "00000000-0000-4000-8000-000000000001")
+	require.ErrorIs(t, err, service.ErrCarpoolDisabled)
+	p, err := r.Load(ctx, v.Proposal.ID)
+	require.NoError(t, err)
+	require.Equal(t, "invalidated", p.Status, "an undispatched vote must not survive disabling its group")
+}
+
 func TestCarpoolVotePostgresAccountElectorate(t *testing.T) {
 	db := carpoolVoteTestDB(t)
 	_, err := db.Exec(`INSERT INTO groups VALUES(30,'active','openai','subscription',5,NULL,400);
@@ -539,7 +566,7 @@ func TestCarpoolVotePostgresBindingChangesBeforeApply(t *testing.T) {
 	}
 }
 
-func TestCarpoolVotePostgresOrdinaryMembershipRoundTrip(t *testing.T) {
+func TestCarpoolVotePostgresSecondCarpoolMembershipRoundTrip(t *testing.T) {
 	for _, change := range []string{
 		`UPDATE user_subscriptions SET status='suspended' WHERE id=5; UPDATE user_subscriptions SET status='active' WHERE id=5`,
 		`UPDATE users SET status='disabled' WHERE id=5; UPDATE users SET status='active' WHERE id=5`,
