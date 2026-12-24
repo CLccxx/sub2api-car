@@ -32,7 +32,11 @@ func (r *resetReceiptSpy) RecordResetReceipt(_ context.Context, id int64, identi
 func TestCarpoolResetSuccessfulConsumeReceipt(t *testing.T) {
 	for _, scenario := range []string{"ok", "reset", "reset without windows", "already redeemed", "no_credit", "zero windows", "storage failure"} {
 		t.Run(scenario, func(t *testing.T) {
-			account := &Account{ID: 9, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Credentials: map[string]any{"chatgpt_account_id": "shared"}}
+			account := &Account{
+				ID: 9, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true,
+				Credentials: map[string]any{"chatgpt_account_id": "shared"},
+				Extra:       map[string]any{OpenAIAutoResetCreditEnabledExtraKey: true},
+			}
 			repo := &stubQuotaAccountRepo{accounts: map[int64]*Account{9: account}}
 			cache := &stubQuotaTokenCache{tokens: map[string]string{OpenAITokenCacheKey(account): "test-token"}}
 			calls := 0

@@ -117,11 +117,21 @@ export async function rollback(version?: string): Promise<UpdateResult> {
   return data
 }
 
+export interface RestartResult {
+  message: string
+  operation_id?: string
+  boot_id?: string
+  status?: ManagedUpdateStatus
+}
+
 /**
  * Restart the service
  */
-export async function restartService(operationID?: string): Promise<{ message: string; status?: ManagedUpdateStatus }> {
-  const { data } = await apiClient.post<{ message: string; status?: ManagedUpdateStatus }>('/admin/system/restart', operationID ? { operation_id: operationID } : undefined)
+export async function restartService(operationID?: string): Promise<RestartResult> {
+  const { data } = await apiClient.post<RestartResult>(
+    '/admin/system/restart',
+    operationID ? { operation_id: operationID } : undefined
+  )
   return data
 }
 

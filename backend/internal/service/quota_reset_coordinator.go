@@ -9,6 +9,13 @@ type QuotaResetCoordinator interface {
 	Run(ctx context.Context, accountID int64, creditID, requestID string, execute func(context.Context, string, string) (*OpenAIQuotaResetResult, error)) (*OpenAIQuotaResetResult, error)
 }
 
+// QuotaResetNotSentError is only valid before the first upstream redemption
+// attempt. A coordinator must still retain an earlier unresolved dispatch.
+type QuotaResetNotSentError struct{ Err error }
+
+func (e *QuotaResetNotSentError) Error() string { return e.Err.Error() }
+func (e *QuotaResetNotSentError) Unwrap() error { return e.Err }
+
 type quotaResetFirstDispatchKey struct{}
 
 // WithQuotaResetFirstDispatch marks the first execution of a durable consume

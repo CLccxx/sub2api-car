@@ -136,8 +136,9 @@ func assertCarMigrationBeforeOfficial021(t *testing.T, pending map[string]bool) 
 
 func assertCarMigrationPreservesData(t *testing.T, pending map[string]bool) {
 	t.Helper()
-	// These historical releases predate the bonus/trading additions and the
-	// official 0.2.22/0.2.24 migrations. Both 251 and 252 have shared prefixes.
+	// These releases predate the bonus/trading additions and official SQL
+	// sharing prefixes 251, 252 and 253.
+	excludePost025Migrations(pending)
 	pending[car022BonusMigration] = true
 	pending[car022TradesMigration] = true
 	pending[car022PriceMigration] = true
@@ -279,6 +280,9 @@ func assertCarMigrationPreservesData(t *testing.T, pending map[string]bool) {
 				expression += " - 'cache_creation_30m_tokens' - 'cache_creation_12h_tokens'"
 			}
 			if table == "groups" {
+				if pending[officialImagePrice8KMigration] {
+					expression += " - 'image_price_8k'"
+				}
 				if pending["251_custom_group_carpool_bonus.sql"] {
 					expression += " - 'carpool_bonus_usd'"
 				}
@@ -332,6 +336,7 @@ func assertCarMigrationPreservesData(t *testing.T, pending map[string]bool) {
 
 	for pass := 1; pass <= 2; pass++ {
 		require.NoError(t, ApplyMigrations(ctx, db), "upgrade pass %d", pass)
+		assertUnsetImagePrice8K(t, ctx, db)
 		require.Equal(t, before, snapshot(), "upgrade/restart must preserve existing official rows")
 		current := ledger()
 		require.Len(t, current, len(files))
