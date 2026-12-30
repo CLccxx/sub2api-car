@@ -164,6 +164,44 @@ func TestSubscriptionCostPostgresFailedWriteKeepsSnapshotAndNextSlotRecovers(t *
 	require.Zero(t, *recovered.Estimate.CreditsUsedCost)
 }
 
+func TestSubscriptionCostPostgresRolloverVetoRecoversWhenStale(t *testing.T) {
+	db := subscriptionCostTestDB(t)
+	ctx := context.Background()
+	repo := NewSubscriptionCostRepository(db)
+	slot := time.Now().UTC().Truncate(10 * time.Minute)
+	_, err := db.Exec(`UPDATE subscription_cost_migration_boundary SET started_at=$1`, slot.Add(-time.Minute))
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO usage_logs(account_id,created_at,total_cost) VALUES(9,$1,40)`, slot.Add(5*time.Minute))
+	require.NoError(t, err)
+	// The window in force at the first sample ends two hours out.
+	_, err = repo.Sample(ctx, 9, "shared", service.CarpoolResetObservation{
+		ObservedAt: slot.Add(time.Minute), ResetAt: slot.Add(2 * time.Hour), Utilization: 35,
+	}, slot)
+	require.NoError(t, err)
+
+	// The upstream window resets: the new cycle starts 62s before the stored
+	// observation and ends a week out. One slot later the contradiction is
+	// fresh, so the sample is vetoed and the stored state stays frozen.
+	newReset := slot.Add(7 * 24 * time.Hour).Add(time.Minute - 62*time.Second)
+	dead, err := repo.Sample(ctx, 9, "shared", service.CarpoolResetObservation{
+		ObservedAt: slot.Add(11 * time.Minute), ResetAt: newReset, Utilization: 2,
+	}, slot.Add(10*time.Minute))
+	require.NoError(t, err)
+	require.Nil(t, dead)
+
+	// Two slots later the stored observation is stale; the new cycle is
+	// adopted and the estimate is rebuilt from the in-window usage cost.
+	recovered, err := repo.Sample(ctx, 9, "shared", service.CarpoolResetObservation{
+		ObservedAt: slot.Add(31 * time.Minute), ResetAt: newReset, Utilization: 2,
+	}, slot.Add(30*time.Minute))
+	require.NoError(t, err)
+	require.NotNil(t, recovered)
+	require.Equal(t, newReset, recovered.Observation.ResetAt)
+	require.NotNil(t, recovered.Estimate)
+	require.Equal(t, 2000.0, *recovered.Estimate.EstimatedTotalCost)
+	require.Equal(t, "dynamic", recovered.Estimate.EstimateSource)
+}
+
 func TestSubscriptionCostPostgresReadRejectsReboundIdentityAndReset(t *testing.T) {
 	db := subscriptionCostTestDB(t)
 	ctx := context.Background()

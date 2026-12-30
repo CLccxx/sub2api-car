@@ -47,7 +47,17 @@ func AdvanceSubscriptionCostCycle(previous SubscriptionCostState, next CarpoolRe
 		}
 	} else if next.ResetAt.After(previous.Observation.ResetAt.Add(time.Minute)) {
 		start := next.ResetAt.Add(-7 * 24 * time.Hour)
-		if start.Before(previous.Observation.ObservedAt.Add(-time.Minute)) || start.After(next.ObservedAt.Add(time.Minute)) {
+		if start.After(next.ObservedAt.Add(time.Minute)) {
+			return previous, false
+		}
+		// A reset landing near a sampling boundary can report a cycle start
+		// seconds before the stored observation (upstream data lag). Vetoing
+		// that start would freeze the stored observation and repeat the veto
+		// on every later slot forever, so only a fresh observation may
+		// contradict the new cycle start; a stale one defers to the live
+		// window.
+		if start.Before(previous.Observation.ObservedAt.Add(-time.Minute)) &&
+			next.ObservedAt.Sub(previous.Observation.ObservedAt) <= 2*SubscriptionCostSampleInterval {
 			return previous, false
 		}
 		state = SubscriptionCostState{CycleStart: start, ResetKey: previous.ResetKey}
