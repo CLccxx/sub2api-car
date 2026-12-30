@@ -16,6 +16,45 @@ func TestSubscriptionCostSnapshotRejectsDifferentCycle(t *testing.T) {
 	require.Nil(t, snapshot.EstimateForWindow(time.Time{}))
 }
 
+func TestSubscriptionCostRolloverEscapesStaleContradiction(t *testing.T) {
+	// Regression (2026-12-30): an upstream window reset whose cycle start
+	// lands seconds before the last stored observation must not veto the
+	// rollover forever; a frozen state would repeat the veto on every slot.
+	now := time.Now().UTC().Truncate(time.Second)
+	state, ok := AdvanceSubscriptionCostCycle(SubscriptionCostState{}, CarpoolResetObservation{
+		ObservedAt: now, ResetAt: now.Add(6 * 24 * time.Hour), Utilization: 35,
+	}, nil, time.Time{})
+	require.True(t, ok)
+
+	// The new cycle starts 62s before the stored observation and ends a
+	// week out, so the window clearly advanced.
+	newReset := now.Add(7 * 24 * time.Hour).Add(-62 * time.Second)
+	require.True(t, newReset.Add(-7*24*time.Hour).Before(now.Add(-time.Minute)))
+
+	// One sample interval later the contradiction is fresh: still vetoed.
+	vetoed, ok := AdvanceSubscriptionCostCycle(state, CarpoolResetObservation{
+		ObservedAt: now.Add(10 * time.Minute), ResetAt: newReset, Utilization: 2,
+	}, nil, time.Time{})
+	require.False(t, ok)
+	require.Equal(t, state, vetoed)
+
+	// Two intervals later the stored observation is stale; the live window
+	// is adopted and sampling resumes on the new cycle.
+	recovered, ok := AdvanceSubscriptionCostCycle(state, CarpoolResetObservation{
+		ObservedAt: now.Add(30 * time.Minute), ResetAt: newReset, Utilization: 2,
+	}, nil, time.Time{})
+	require.True(t, ok)
+	require.Equal(t, newReset.Add(-7*24*time.Hour), recovered.CycleStart)
+	require.Equal(t, newReset, recovered.Observation.ResetAt)
+
+	// A window claiming to start in the future stays invalid even when the
+	// stored observation is stale.
+	_, ok = AdvanceSubscriptionCostCycle(state, CarpoolResetObservation{
+		ObservedAt: now.Add(30 * time.Minute), ResetAt: now.Add(8 * 24 * time.Hour), Utilization: 2,
+	}, nil, time.Time{})
+	require.False(t, ok)
+}
+
 func TestSubscriptionCostManualResetWithUnchangedWindow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	reset := now.Add(2 * time.Hour)
